@@ -1235,6 +1235,9 @@ public class SystemResource {
       // A field the deployment owns cannot change whatever the validation would say about it.
       systemRepository.assertSecurityConfigurationWritable(updatedConfig);
 
+      systemRepository.syncPublicKeyUrlsFromDiscovery(
+          updatedConfig.getAuthenticationConfiguration());
+
       String currentUsername = SecurityUtil.getUserName(securityContext);
       SecurityValidationResponse validationResponse =
           systemRepository.validateSecurityConfigurationChange(

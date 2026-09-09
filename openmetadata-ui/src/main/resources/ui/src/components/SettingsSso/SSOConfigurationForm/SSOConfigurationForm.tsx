@@ -78,7 +78,8 @@ const MetadataUploadStatusCard = ({
               'tw:bg-success-solid': isSuccess,
               'tw:bg-error-solid': !isSuccess,
             }
-          )}>
+          )}
+        >
           {isSuccess ? (
             <Check className="tw:text-fg-white tw:shrink-0" size={16} />
           ) : (
@@ -296,7 +297,8 @@ const SSOConfigurationFormRJSF = ({
     return (
       <Card
         className="sso-provider-selection flex-col"
-        data-testid="sso-configuration-form-card">
+        data-testid="sso-configuration-form-card"
+      >
         <ProviderSelector
           selectedProvider={currentProvider as AuthProvider}
           onProviderSelect={handleProviderSelect}
@@ -460,7 +462,8 @@ const SSOConfigurationFormRJSF = ({
   const wrappedFormContent = (
     <Card
       className="sso-configuration-form-card flex-col p-0"
-      data-testid="sso-configuration-form-card">
+      data-testid="sso-configuration-form-card"
+    >
       {/* SSO Provider Header */}
       {renderProviderHeader()}
       {formContent}

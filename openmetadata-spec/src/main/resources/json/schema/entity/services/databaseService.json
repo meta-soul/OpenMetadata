@@ -261,11 +261,10 @@
           "name": "SapBw4Hana"
         },
         {
-<<<<<<< HEAD
           "name": "Neo4j"
-=======
+        },
+        {
           "name": "Kyuubi"
->>>>>>> add kyuubi connector
         }
       ]
     },
@@ -457,11 +456,10 @@
               "$ref": "./connections/database/sapBw4HanaConnection.json"
             },
             {
-<<<<<<< HEAD
               "$ref": "./connections/database/neo4jConnection.json"
-=======
+            },
+            {
               "$ref": "./connections/database/kyuubiConnection.json"
->>>>>>> add kyuubi connector
             }
           ]
         }

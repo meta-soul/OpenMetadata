@@ -2,8 +2,12 @@ package org.openmetadata.service.security;
 
 import static org.openmetadata.common.utils.CommonUtil.listOrEmpty;
 import static org.openmetadata.common.utils.CommonUtil.nullOrEmpty;
+import static org.openmetadata.service.security.JwtFilter.EMAIL_CLAIM_KEY;
+import static org.openmetadata.service.security.JwtFilter.USERNAME_CLAIM_KEY;
 import static org.openmetadata.service.security.SecurityUtil.findTeamsFromClaims;
 import static org.openmetadata.service.security.SecurityUtil.getClaimAsList;
+import static org.openmetadata.service.security.SecurityUtil.getClaimOrObject;
+import static org.openmetadata.service.util.UserUtil.getRoleListFromUser;
 import static org.openmetadata.service.security.SecurityUtil.trustedRedirects;
 import static org.openmetadata.service.security.SecurityUtil.writeJsonResponse;
 import static org.openmetadata.service.security.jwt.JWTTokenGenerator.ROLES_CLAIM;
@@ -16,11 +20,14 @@ import com.nimbusds.jose.proc.BadJOSEException;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.JWTParser;
+import com.nimbusds.jwt.SignedJWT;
 import com.nimbusds.jwt.proc.BadJWTException;
 import com.nimbusds.oauth2.sdk.AuthorizationCode;
 import com.nimbusds.oauth2.sdk.AuthorizationCodeGrant;
 import com.nimbusds.oauth2.sdk.AuthorizationGrant;
 import com.nimbusds.oauth2.sdk.ErrorObject;
+import com.nimbusds.oauth2.sdk.GrantType;
+import com.nimbusds.oauth2.sdk.ResponseType;
 import com.nimbusds.oauth2.sdk.TokenErrorResponse;
 import com.nimbusds.oauth2.sdk.TokenRequest;
 import com.nimbusds.oauth2.sdk.TokenResponse;
@@ -33,6 +40,7 @@ import com.nimbusds.oauth2.sdk.auth.Secret;
 import com.nimbusds.oauth2.sdk.http.HTTPRequest;
 import com.nimbusds.oauth2.sdk.http.HTTPResponse;
 import com.nimbusds.oauth2.sdk.id.ClientID;
+import com.nimbusds.oauth2.sdk.id.Issuer;
 import com.nimbusds.oauth2.sdk.id.State;
 import com.nimbusds.oauth2.sdk.pkce.CodeChallenge;
 import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod;
@@ -46,6 +54,7 @@ import com.nimbusds.openid.connect.sdk.AuthenticationSuccessResponse;
 import com.nimbusds.openid.connect.sdk.Nonce;
 import com.nimbusds.openid.connect.sdk.OIDCTokenResponse;
 import com.nimbusds.openid.connect.sdk.OIDCTokenResponseParser;
+import com.nimbusds.openid.connect.sdk.SubjectType;
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import com.nimbusds.openid.connect.sdk.token.OIDCTokens;
 import com.nimbusds.openid.connect.sdk.validators.BadJWTExceptions;
@@ -58,9 +67,11 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
+import java.text.ParseException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -86,7 +97,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.openmetadata.schema.api.configuration.MCPConfiguration;
 import org.openmetadata.schema.api.security.AuthenticationConfiguration;
+import org.openmetadata.schema.auth.JWTAuthMechanism;
+import org.openmetadata.schema.auth.ServiceTokenType;
 import org.openmetadata.schema.api.security.AuthorizerConfiguration;
+import org.openmetadata.schema.api.security.UserInfoFieldMapping;
 import org.openmetadata.schema.api.teams.CreateUser;
 import org.openmetadata.schema.entity.teams.Role;
 import org.openmetadata.schema.entity.teams.User;
@@ -117,6 +131,7 @@ import org.pac4j.oidc.config.AzureAd2OidcConfiguration;
 import org.pac4j.oidc.config.OidcConfiguration;
 import org.pac4j.oidc.config.method.IPrivateKeyJwtClientAuthnMethodConfig;
 import org.pac4j.oidc.credentials.OidcCredentials;
+import org.pac4j.oidc.metadata.StaticOidcOpMetadataResolver;
 
 @Slf4j
 public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
@@ -363,9 +378,19 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
         configuration.setScope(scope);
       }
 
-      String discoveryUri = clientConfig.getDiscoveryUri();
-      if (CommonHelper.isNotBlank(discoveryUri)) {
-        configuration.setDiscoveryURI(discoveryUri);
+      String discoveryMode =
+          clientConfig.getDiscoveryMode() != null
+              ? clientConfig.getDiscoveryMode().value()
+              : "auto";
+      if ("manual".equalsIgnoreCase(discoveryMode)) {
+        OIDCProviderMetadata metadata = buildManualProviderMetadata(clientConfig);
+        configuration.setOpMetadataResolver(
+            new StaticOidcOpMetadataResolver(configuration, metadata));
+      } else {
+        String discoveryUri = clientConfig.getDiscoveryUri();
+        if (CommonHelper.isNotBlank(discoveryUri)) {
+          configuration.setDiscoveryURI(discoveryUri);
+        }
       }
 
       String useNonce = clientConfig.getUseNonce();
@@ -386,7 +411,7 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
       String clientAuthenticationMethod =
           clientConfig.getClientAuthenticationMethod() != null
               ? clientConfig.getClientAuthenticationMethod().value()
-              : null;
+              : "client_secret_post";
       if (CommonHelper.isNotBlank(clientAuthenticationMethod)) {
         configuration.setClientAuthenticationMethod(
             ClientAuthenticationMethod.parse(clientAuthenticationMethod));
@@ -446,6 +471,50 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
     }
     throw new IllegalArgumentException(
         "Client ID and Client Secret is required to create OidcClient");
+  }
+
+  private static OIDCProviderMetadata buildManualProviderMetadata(OidcClientConfig clientConfig) {
+    try {
+      String issuerStr = clientConfig.getIssuer();
+      if (nullOrEmpty(issuerStr)) {
+        issuerStr = clientConfig.getAuthorizationEndpoint();
+      }
+      Issuer issuer = new Issuer(issuerStr);
+
+      String jwksStr = clientConfig.getJwksUri();
+      if (nullOrEmpty(jwksStr)) {
+        String baseIssuer =
+            issuerStr.endsWith("/") ? issuerStr.substring(0, issuerStr.length() - 1) : issuerStr;
+        jwksStr = baseIssuer + "/.well-known/jwks";
+      }
+      // Nimbus 3-arg constructor expects JWKS URI, not the authorization endpoint.
+      OIDCProviderMetadata metadata =
+          new OIDCProviderMetadata(issuer, List.of(SubjectType.PUBLIC), new URI(jwksStr));
+
+      metadata.setAuthorizationEndpointURI(new URI(clientConfig.getAuthorizationEndpoint()));
+      metadata.setTokenEndpointURI(new URI(clientConfig.getTokenEndpoint()));
+      if (!nullOrEmpty(clientConfig.getUserInfoEndpoint())) {
+        metadata.setUserInfoEndpointURI(new URI(clientConfig.getUserInfoEndpoint()));
+      }
+      if (!nullOrEmpty(clientConfig.getLogoutEndpoint())) {
+        metadata.setEndSessionEndpointURI(new URI(clientConfig.getLogoutEndpoint()));
+      }
+      String responseTypeStr = clientConfig.getResponseType();
+      ResponseType rt =
+          nullOrEmpty(responseTypeStr)
+              ? ResponseType.parse("code")
+              : ResponseType.parse(responseTypeStr);
+      metadata.setResponseTypes(List.of(rt));
+      metadata.setGrantTypes(List.of(GrantType.AUTHORIZATION_CODE, GrantType.REFRESH_TOKEN));
+      String authMethod =
+          clientConfig.getClientAuthenticationMethod() != null
+              ? clientConfig.getClientAuthenticationMethod().value()
+              : "client_secret_post";
+      metadata.setTokenEndpointAuthMethods(List.of(ClientAuthenticationMethod.parse(authMethod)));
+      return metadata;
+    } catch (URISyntaxException | com.nimbusds.oauth2.sdk.ParseException e) {
+      throw new IllegalArgumentException("Invalid manual OIDC configuration: " + e.getMessage(), e);
+    }
   }
 
   // Login
@@ -650,7 +719,15 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
       Map<String, Object> claims = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
       claims.putAll(idTokenClaims.getClaims());
 
-      OidcIdentityResolver.ResolvedOidcIdentity identity = resolveOidcIdentity(claims);
+      OidcIdentityResolver.ResolvedOidcIdentity identity =
+          isOmIssuedJwt(claims)
+              ? new OidcIdentityResolver.ResolvedOidcIdentity(
+                  extractUserNameFromOmJwt(claims),
+                  extractEmailFromOmJwt(claims),
+                  null,
+                  null,
+                  false)
+              : resolveOidcIdentity(claims);
       User user =
           identity.emailFirstFlow()
               ? getOrCreateEmailFirstOidcUser(identity, claims)
@@ -892,27 +969,49 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
 
   static String buildLoginAuthenticationRequestUrl(
       OidcConfiguration configuration, final Map<String, String> params) {
-    // Build authentication request query string
-    String queryString;
-    try {
-      queryString =
-          AuthenticationRequest.parse(
-                  params.entrySet().stream()
-                      .collect(
-                          Collectors.toMap(
-                              Map.Entry::getKey, e -> Collections.singletonList(e.getValue()))))
-              .toQueryString();
-    } catch (Exception e) {
-      throw new TechnicalException(e);
-    }
+    String queryString = toAuthorizationQueryString(params);
     return resolveProviderMetadata(configuration).getAuthorizationEndpointURI().toString()
         + '?'
         + queryString;
   }
 
+  /**
+   * Builds the authorization request query string. Nimbus {@link AuthenticationRequest} requires a
+   * scope parameter, but some OAuth2 providers reject {@code openid} and only work without a
+   * scope. When scope is omitted, build the query string directly.
+   */
+  static String toAuthorizationQueryString(final Map<String, String> params) {
+    String scope = params.get(OidcConfiguration.SCOPE);
+    if (!nullOrEmpty(scope)) {
+      try {
+        return AuthenticationRequest.parse(
+                params.entrySet().stream()
+                    .filter(e -> !nullOrEmpty(e.getValue()))
+                    .collect(
+                        Collectors.toMap(
+                            Map.Entry::getKey, e -> Collections.singletonList(e.getValue()))))
+            .toQueryString();
+      } catch (Exception e) {
+        throw new TechnicalException(e);
+      }
+    }
+
+    return params.entrySet().stream()
+        .filter(e -> !nullOrEmpty(e.getValue()))
+        .map(
+            e ->
+                URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8)
+                    + '='
+                    + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
+        .collect(Collectors.joining("&"));
+  }
+
   static Map<String, String> buildLoginParams(OidcConfiguration configuration) {
     Map<String, String> authParams = new HashMap<>();
-    authParams.put(OidcConfiguration.SCOPE, configuration.getScope());
+    String scope = configuration.getScope();
+    if (!nullOrEmpty(scope)) {
+      authParams.put(OidcConfiguration.SCOPE, scope);
+    }
     authParams.put(OidcConfiguration.RESPONSE_TYPE, configuration.getResponseType());
     authParams.put(OidcConfiguration.RESPONSE_MODE, "query");
     authParams.putAll(configuration.getCustomParams());
@@ -1042,6 +1141,10 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
   static void validateNonceIfRequired(
       OidcConfiguration configuration, String expectedNonce, JWTClaimsSet claimsSet)
       throws BadJOSEException {
+    // OM self-signed JWTs carry a tokenType claim and no nonce.
+    if (claimsSet.getClaim(JWTTokenGenerator.TOKEN_TYPE) != null) {
+      return;
+    }
     if (configuration.isUseNonce()) {
       if (CommonHelper.isNotBlank(expectedNonce)) {
         String tokenNonce;
@@ -1198,6 +1301,32 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
         .resolve(claims);
   }
 
+  private static boolean isOmIssuedJwt(Map<String, Object> claims) {
+    return claims.get(JWTTokenGenerator.TOKEN_TYPE) != null;
+  }
+
+  private static String extractUserNameFromOmJwt(Map<String, Object> claims) {
+    String userName = getClaimOrObject(claims.get("sub"));
+    if (nullOrEmpty(userName)) {
+      userName = getClaimOrObject(claims.get(USERNAME_CLAIM_KEY));
+    }
+    if (nullOrEmpty(userName)) {
+      userName = getClaimOrObject(claims.get("preferred_username"));
+    }
+    if (nullOrEmpty(userName)) {
+      throw new AuthenticationException("Invalid OM JWT token, username claim is not present");
+    }
+    return userName.toLowerCase();
+  }
+
+  private static String extractEmailFromOmJwt(Map<String, Object> claims) {
+    String email = getClaimOrObject(claims.get(EMAIL_CLAIM_KEY));
+    if (nullOrEmpty(email)) {
+      throw new AuthenticationException("Invalid OM JWT token, email claim is not present");
+    }
+    return email.toLowerCase();
+  }
+
   private User getOrCreateEmailFirstOidcUser(
       OidcIdentityResolver.ResolvedOidcIdentity identity, Map<String, Object> claims) {
     List<String> teamsFromClaim = findTeamsFromClaims(teamClaimMapping, claims);
@@ -1261,6 +1390,19 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
       boolean teamsAssigned = UserUtil.assignTeamsFromClaim(user, teamsFromClaim);
       boolean profileChanged = applyDisplayNameAndPicture(user, identity);
       needsUpdate = needsUpdate || teamsAssigned || profileChanged;
+
+      // Backfill displayName when empty: prefer DB value, fall back to SSO claim
+      // (aligns with lakeinsight get_ssouser line 472-474)
+      if (nullOrEmpty(user.getDisplayName())) {
+        String displayName =
+            SecurityUtil.extractDisplayNameFromClaims(
+                claims, authenticationConfiguration.getDisplayNameClaim());
+        if (!nullOrEmpty(displayName)) {
+          LOG.debug("Backfilling displayName for existing user {}: {}", userName, displayName);
+          user.setDisplayName(displayName);
+          needsUpdate = true;
+        }
+      }
 
       if (needsUpdate) {
         UserUtil.addOrUpdateUser(user);
@@ -1380,6 +1522,12 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
     HTTPResponse httpResponse = executeTokenHttpRequest(client.getConfiguration(), request);
     OIDCTokenResponse tokenSuccessResponse = parseTokenResponseFromHttpResponse(httpResponse);
     populateCredentialsFromTokenResponse(tokenSuccessResponse, credentials);
+
+    // Manual mode: always fetch userinfo and self-sign an OM JWT. IDPs without JWKS may still
+    // return an id_token (e.g. ES256) that JwtFilter cannot verify; ignore it and use OM keys.
+    if (isManualDiscoveryMode()) {
+      handleManualModeUserInfo(credentials);
+    }
   }
 
   public static boolean isJWT(String token) {
@@ -1448,6 +1596,71 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
     }
 
     return new PendingLoginContext(state, nonce, pkceVerifier);
+  }
+
+  private boolean isManualDiscoveryMode() {
+    OidcClientConfig oidcConfig = authenticationConfiguration.getOidcConfiguration();
+    return oidcConfig != null
+        && oidcConfig.getDiscoveryMode() != null
+        && "manual".equalsIgnoreCase(oidcConfig.getDiscoveryMode().value());
+  }
+
+  private void handleManualModeUserInfo(OidcCredentials credentials) {
+    OidcClientConfig oidcConfig = authenticationConfiguration.getOidcConfiguration();
+    UserInfoFieldMapping mapping = authenticationConfiguration.getUserInfoFieldMapping();
+    AccessToken accessToken = credentials.toAccessToken();
+    String accessTokenValue = accessToken != null ? accessToken.getValue() : null;
+    UserInfoFetcher.UserInfoResult result =
+        new UserInfoFetcher().fetchUserInfo(accessTokenValue, oidcConfig, mapping);
+    if (result == null || nullOrEmpty(result.getUserName())) {
+      throw new TechnicalException(
+          "Failed to fetch userinfo for manual OIDC mode. Ensure userInfoEndpoint and"
+              + " userInfoFieldMapping are correctly configured.");
+    }
+
+    // userInfoFieldMapping is an explicit mapping, so use the extracted values directly
+    // instead of the jwtPrincipalClaims lookup. IDPs like this one return no email in
+    // userinfo, so synthesize one from principalDomain (aligns with findEmailFromClaims).
+    String userName = result.getUserName().toLowerCase();
+    String email =
+        !nullOrEmpty(result.getEmail())
+            ? result.getEmail().toLowerCase()
+            : String.format("%s@%s", userName, principalDomain).toLowerCase();
+
+    // Claims map feeds displayName extraction and team assignment downstream.
+    Map<String, Object> claims = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    claims.put(USERNAME_CLAIM_KEY, userName);
+    claims.put(EMAIL_CLAIM_KEY, email);
+    if (!nullOrEmpty(result.getDisplayName())) {
+      String displayNameField =
+          mapping != null && !nullOrEmpty(mapping.getDisplayNameField())
+              ? mapping.getDisplayNameField()
+              : "nickname";
+      claims.put(displayNameField, result.getDisplayName());
+    }
+
+    User user =
+        getOrCreateOidcUser(
+            new OidcIdentityResolver.ResolvedOidcIdentity(
+                userName, email, result.getDisplayName(), null, false),
+            claims);
+
+    int tokenValidity = oidcConfig.getTokenValidity();
+    JWTAuthMechanism jwtAuthMechanism =
+        JWTTokenGenerator.getInstance()
+            .generateJWTToken(
+                userName,
+                getRoleListFromUser(user),
+                !nullOrEmpty(user.getIsAdmin()) && user.getIsAdmin(),
+                user.getEmail(),
+                tokenValidity,
+                false,
+                ServiceTokenType.OM_USER);
+    try {
+      credentials.setIdToken(SignedJWT.parse(jwtAuthMechanism.getJWTToken()).serialize());
+    } catch (ParseException e) {
+      throw new TechnicalException("Failed to parse self-signed OM JWT", e);
+    }
   }
 
   static void populateCredentialsFromTokenResponse(

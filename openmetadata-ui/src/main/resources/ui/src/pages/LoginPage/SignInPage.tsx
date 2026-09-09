@@ -75,6 +75,13 @@ const SignInPage = () => {
     };
   }, [authConfig]);
 
+  // Always show the Basic Auth login form so users can log in with email/password
+  // even when SSO is configured. This prevents lockout if SSO configuration is broken.
+  const shouldShowBasicAuth = isAuthProviderBasic || isAuthProviderLDAP || true;
+
+  // Only show the SSO button when the configured provider is not Basic/LDAP.
+  const shouldShowSSO = !isAuthProviderBasic && !isAuthProviderLDAP;
+
   const { handleLogin } = useBasicAuth();
 
   const handleSignIn = useCallback(() => {
