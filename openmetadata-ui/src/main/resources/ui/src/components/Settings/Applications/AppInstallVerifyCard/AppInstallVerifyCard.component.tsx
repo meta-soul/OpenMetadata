@@ -74,6 +74,7 @@ const AppInstallVerifyCard = ({
           placeholder={
             <BrandImage
               isMonoGram
+              alt="LakeInsight Logo"
               className="vertical-middle"
               dataTestId="image"
               height={56}

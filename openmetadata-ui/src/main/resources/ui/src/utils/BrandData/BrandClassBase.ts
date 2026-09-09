@@ -10,14 +10,14 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
+import { createElement, FC, ImgHTMLAttributes } from 'react';
+import LogoSrc from '../../assets/img/lakeinsight/logo.png';
+import MonogramSrc from '../../assets/img/lakeinsight/monogram.png';
 import UpgradeScreenDarkSrc from '../../assets/img/upgrade-screen-dark.svg';
 import UpgradeScreenLightSrc from '../../assets/img/upgrade-screen-light.svg';
 import WelcomeScreenDarkSrc from '../../assets/img/welcome-screen-dark.svg';
 import WelcomeScreenLightSrc from '../../assets/img/welcome-screen-light.svg';
-import MonogramSrc, {
-  ReactComponent as Monogram,
-} from '../../assets/svg/logo-monogram.svg';
-import LogoSrc, { ReactComponent as Logo } from '../../assets/svg/logo.svg';
+import { LAKEINSIGHT_BRANDING } from '../../constants/LakeInsightBranding.constants';
 import { Theme } from '../../context/UntitledUIThemeProvider/theme-provider.interface';
 import { t } from '../i18next/LocalUtil';
 
@@ -31,13 +31,26 @@ export interface WelcomeTheme {
   buttonHover: string;
 }
 
+const BrandImg: FC<ImgHTMLAttributes<HTMLImageElement>> = (props) =>
+  createElement('img', {
+    alt: props.alt ?? LAKEINSIGHT_BRANDING.pageTitle,
+    ...props,
+  });
+
 class BrandClassBase {
   public getMonogram() {
-    return { src: MonogramSrc, svg: Monogram };
+    return {
+      // Bundled import is the reliable offline fallback; public URL is preferred when set.
+      src: MonogramSrc || LAKEINSIGHT_BRANDING.monogramUrl,
+      svg: BrandImg,
+    };
   }
 
   public getLogo() {
-    return { src: LogoSrc, svg: Logo };
+    return {
+      src: LogoSrc || LAKEINSIGHT_BRANDING.logoUrl,
+      svg: BrandImg,
+    };
   }
 
   /**
@@ -57,6 +70,10 @@ class BrandClassBase {
    */
   public getSidebarMonogram() {
     return this.getMonogram();
+  }
+
+  public getPageTitle() {
+    return LAKEINSIGHT_BRANDING.pageTitle;
   }
 
   public getReleaseLink(version: string) {

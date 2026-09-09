@@ -126,9 +126,9 @@ const AppearanceConfigSettingsPage = () => {
     try {
       const configValues = {
         customLogoConfig: {
-          customLogoUrlPath: '',
-          customMonogramUrlPath: '',
-          customFaviconUrlPath: '',
+          customLogoUrlPath: '/assets/img/lakeinsight/logo.png',
+          customMonogramUrlPath: '/assets/img/lakeinsight/monogram.png',
+          customFaviconUrlPath: '/assets/img/lakeinsight/favicon.ico',
         },
         customTheme: {
           primaryColor: '',
