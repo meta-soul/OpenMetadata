@@ -77,7 +77,7 @@
         "Data360",
         "SapBw4Hana",
         "Neo4j",
-        "Kyuubi"
+        "LakeInsight"
       ],
       "javaEnums": [
         {
@@ -264,7 +264,7 @@
           "name": "Neo4j"
         },
         {
-          "name": "Kyuubi"
+          "name": "LakeInsight"
         }
       ]
     },
@@ -459,7 +459,7 @@
               "$ref": "./connections/database/neo4jConnection.json"
             },
             {
-              "$ref": "./connections/database/kyuubiConnection.json"
+              "$ref": "./connections/database/lakeinsightConnection.json"
             }
           ]
         }

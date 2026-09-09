@@ -861,3 +861,31 @@ DELETE FROM entity_relationship WHERE
   (toEntity = 'ontologyChangeSet' AND toId IN (SELECT id FROM ontology_change_set_entity WHERE json->'ontology'->>'id' IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(json->'operations', '[]'::jsonb)) operation WHERE operation->>'operationType' IN ('UPSERT_ATTRIBUTE', 'DELETE_ATTRIBUTE') OR jsonb_exists_any(operation->'term', ARRAY['attributes', 'effectiveAttributes', 'realizedIn', 'conceptType', 'ontologySource', 'sourceMemoryIds']) OR jsonb_exists(operation->'glossary', 'ontologyConfiguration'))));
 DELETE FROM entity_extension WHERE jsonSchema = 'ontologyChangeSet' AND (json->'ontology'->>'id' IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(json->'operations', '[]'::jsonb)) operation WHERE operation->>'operationType' IN ('UPSERT_ATTRIBUTE', 'DELETE_ATTRIBUTE') OR jsonb_exists_any(operation->'term', ARRAY['attributes', 'effectiveAttributes', 'realizedIn', 'conceptType', 'ontologySource', 'sourceMemoryIds']) OR jsonb_exists(operation->'glossary', 'ontologyConfiguration')));
 DELETE FROM ontology_change_set_entity WHERE json->'ontology'->>'id' IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(json->'operations', '[]'::jsonb)) operation WHERE operation->>'operationType' IN ('UPSERT_ATTRIBUTE', 'DELETE_ATTRIBUTE') OR jsonb_exists_any(operation->'term', ARRAY['attributes', 'effectiveAttributes', 'realizedIn', 'conceptType', 'ontologySource', 'sourceMemoryIds']) OR jsonb_exists(operation->'glossary', 'ontologyConfiguration'));
+-- Rename the Kyuubi database service type to LakeInsight (the Kyuubi connector was
+-- rebranded for LakeInsight integration).
+-- 1. Service definition: serviceType is a generated column derived from json.
+UPDATE dbservice_entity
+SET json = jsonb_set(json::jsonb, '{serviceType}', '"LakeInsight"')
+WHERE serviceType = 'Kyuubi';
+
+-- 2. Data entities carry a denormalized serviceType copied from their service.
+UPDATE database_entity
+SET json = jsonb_set(json::jsonb, '{serviceType}', '"LakeInsight"')
+WHERE json ->> 'serviceType' = 'Kyuubi';
+
+UPDATE database_schema_entity
+SET json = jsonb_set(json::jsonb, '{serviceType}', '"LakeInsight"')
+WHERE json ->> 'serviceType' = 'Kyuubi';
+
+UPDATE table_entity
+SET json = jsonb_set(json::jsonb, '{serviceType}', '"LakeInsight"')
+WHERE json ->> 'serviceType' = 'Kyuubi';
+
+UPDATE stored_procedure_entity
+SET json = jsonb_set(json::jsonb, '{serviceType}', '"LakeInsight"')
+WHERE json ->> 'serviceType' = 'Kyuubi';
+
+-- 3. Ingestion pipelines snapshot the connection config (type = serviceType).
+UPDATE ingestion_pipeline_entity
+SET json = jsonb_set(json::jsonb, '{sourceConfig,serviceConnection,config,type}', '"LakeInsight"')
+WHERE json #>> '{sourceConfig,serviceConnection,config,type}' = 'Kyuubi';
