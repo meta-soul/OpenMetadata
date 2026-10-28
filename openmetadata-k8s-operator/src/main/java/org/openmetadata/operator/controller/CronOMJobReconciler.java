@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
@@ -41,6 +42,7 @@ import org.openmetadata.operator.config.OperatorConfig;
 import org.openmetadata.operator.model.CronOMJobResource;
 import org.openmetadata.operator.model.CronOMJobSpec;
 import org.openmetadata.operator.model.CronOMJobStatus;
+import org.openmetadata.operator.model.OMJobPhase;
 import org.openmetadata.operator.model.OMJobResource;
 import org.openmetadata.operator.model.OMJobSpec;
 import org.openmetadata.operator.util.KubernetesNameBuilder;
@@ -95,6 +97,7 @@ public class CronOMJobReconciler
       }
 
       if (Boolean.TRUE.equals(spec.getSuspend())) {
+        pruneJobHistory(cronOMJob, context.getClient());
         cronOMJob.getStatus().setMessage("Suspended");
         return UpdateControl.updateStatus(cronOMJob).rescheduleAfter(defaultRequeue);
       }
@@ -124,6 +127,8 @@ public class CronOMJobReconciler
 
       Instant scheduledTime = lastExecution.get().toInstant();
       Instant lastScheduleTime = cronOMJob.getStatus().getLastScheduleTime();
+
+      pruneJobHistory(cronOMJob, context.getClient());
 
       if (lastScheduleTime != null && !lastScheduleTime.isBefore(scheduledTime)) {
         return UpdateControl.<CronOMJobResource>noUpdate().rescheduleAfter(requeueAfter);
@@ -163,6 +168,78 @@ public class CronOMJobReconciler
         cronOMJob.getStatus().setMessage("Reconciliation error: " + e.getMessage());
       }
       return UpdateControl.updateStatus(cronOMJob).rescheduleAfter(defaultRequeue);
+    }
+  }
+
+  /**
+   * Keep only successfulJobsHistoryLimit / failedJobsHistoryLimit finished OMJobs.
+   * Deleting the OMJob CR garbage-collects its pods via ownerReference.
+   */
+  private void pruneJobHistory(CronOMJobResource cronOMJob, KubernetesClient client) {
+    if (cronOMJob.getSpec() == null || cronOMJob.getMetadata() == null || client == null) {
+      return;
+    }
+    int successLimit =
+        cronOMJob.getSpec().getSuccessfulJobsHistoryLimit() != null
+            ? cronOMJob.getSpec().getSuccessfulJobsHistoryLimit()
+            : 3;
+    int failedLimit =
+        cronOMJob.getSpec().getFailedJobsHistoryLimit() != null
+            ? cronOMJob.getSpec().getFailedJobsHistoryLimit()
+            : 3;
+    String namespace = cronOMJob.getMetadata().getNamespace();
+    String prefix = cronOMJob.getMetadata().getName() + "-";
+    try {
+      var list = client.resources(OMJobResource.class).inNamespace(namespace).list();
+      if (list == null || list.getItems() == null) {
+        return;
+      }
+      List<OMJobResource> children =
+          list.getItems().stream()
+              .filter(
+                  job ->
+                      job.getMetadata() != null
+                          && job.getMetadata().getName() != null
+                          && job.getMetadata().getName().startsWith(prefix))
+              .toList();
+      deleteOldestBeyondLimit(client, namespace, children, OMJobPhase.SUCCEEDED, successLimit);
+      deleteOldestBeyondLimit(client, namespace, children, OMJobPhase.FAILED, failedLimit);
+    } catch (Exception e) {
+      LOG.warn(
+          "Failed to prune OMJob history for CronOMJob {}: {}",
+          cronOMJob.getMetadata().getName(),
+          e.getMessage());
+    }
+  }
+
+  private void deleteOldestBeyondLimit(
+      KubernetesClient client,
+      String namespace,
+      List<OMJobResource> children,
+      OMJobPhase phase,
+      int limit) {
+    if (limit < 0) {
+      return;
+    }
+    List<OMJobResource> matched =
+        children.stream()
+            .filter(job -> job.getStatus() != null && phase.equals(job.getStatus().getPhase()))
+            .sorted(
+                Comparator.comparing(
+                    (OMJobResource job) -> job.getMetadata().getCreationTimestamp(),
+                    Comparator.nullsLast(Comparator.reverseOrder())))
+            .toList();
+    if (matched.size() <= limit) {
+      return;
+    }
+    for (OMJobResource job : matched.subList(limit, matched.size())) {
+      String jobName = job.getMetadata().getName();
+      try {
+        client.resources(OMJobResource.class).inNamespace(namespace).withName(jobName).delete();
+        LOG.info("Pruned historical OMJob {} (phase {})", jobName, phase);
+      } catch (Exception e) {
+        LOG.warn("Failed to delete historical OMJob {}: {}", jobName, e.getMessage());
+      }
     }
   }
 

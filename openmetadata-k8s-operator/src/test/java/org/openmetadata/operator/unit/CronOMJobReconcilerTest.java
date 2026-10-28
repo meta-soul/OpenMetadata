@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import io.fabric8.kubernetes.api.model.ObjectMeta;
+import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.TolerationBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
@@ -26,6 +27,7 @@ import io.fabric8.kubernetes.client.dsl.Resource;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +40,11 @@ import org.openmetadata.operator.controller.CronOMJobReconciler;
 import org.openmetadata.operator.model.CronOMJobResource;
 import org.openmetadata.operator.model.CronOMJobSpec;
 import org.openmetadata.operator.model.CronOMJobStatus;
+import org.openmetadata.operator.model.OMJobPhase;
 import org.openmetadata.operator.model.OMJobResource;
+import org.openmetadata.operator.model.OMJobResourceList;
 import org.openmetadata.operator.model.OMJobSpec;
+import org.openmetadata.operator.model.OMJobStatus;
 
 @ExtendWith(MockitoExtension.class)
 class CronOMJobReconcilerTest {
@@ -67,6 +72,11 @@ class CronOMJobReconcilerTest {
     lenient().when(mixedOp.inNamespace(any())).thenReturn(mixedOp);
     lenient().when(mixedOp.resource(any())).thenReturn(namespaceable);
     lenient().when(namespaceable.create()).thenReturn(null);
+    OMJobResourceList empty = new OMJobResourceList();
+    empty.setItems(List.of());
+    lenient().when(mixedOp.list()).thenReturn(empty);
+    lenient().when(mixedOp.withName(anyString())).thenReturn(resource);
+    lenient().when(resource.delete()).thenReturn(List.of());
   }
 
   @Test
@@ -234,6 +244,49 @@ class CronOMJobReconcilerTest {
     assertNull(
         scheduled.getSpec().getExitHandlerSpec().getTolerations(),
         "Exit handler tolerations must remain null when CronOMJob has none");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void testReconcilePrunesFinishedOMJobsBeyondHistoryLimit() {
+    cronOMJob.getSpec().setSuccessfulJobsHistoryLimit(3);
+    cronOMJob.getSpec().setFailedJobsHistoryLimit(1);
+    cronOMJob.setStatus(new CronOMJobStatus());
+    cronOMJob.getStatus().setLastScheduleTime(Instant.now());
+
+    List<OMJobResource> items = new ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      items.add(
+          historicalOMJob(
+              "test-cronjob-" + i, OMJobPhase.SUCCEEDED, "2026-10-0" + (1 + i) + "T00:00:00Z"));
+    }
+    items.add(
+        historicalOMJob("test-cronjob-fail-old", OMJobPhase.FAILED, "2026-10-01T00:00:00Z"));
+    items.add(
+        historicalOMJob("test-cronjob-fail-new", OMJobPhase.FAILED, "2026-10-08T00:00:00Z"));
+    OMJobResourceList list = new OMJobResourceList();
+    list.setItems(items);
+    when(mixedOp.list()).thenReturn(list);
+
+    reconciler.reconcile(cronOMJob, context);
+
+    verify(mixedOp).withName("test-cronjob-0");
+    verify(mixedOp).withName("test-cronjob-1");
+    verify(mixedOp, never()).withName("test-cronjob-2");
+    verify(mixedOp, never()).withName("test-cronjob-3");
+    verify(mixedOp, never()).withName("test-cronjob-4");
+    verify(mixedOp).withName("test-cronjob-fail-old");
+    verify(mixedOp, never()).withName("test-cronjob-fail-new");
+    verify(resource, times(3)).delete();
+  }
+
+  private OMJobResource historicalOMJob(String name, OMJobPhase phase, String created) {
+    OMJobResource job = new OMJobResource();
+    job.setMetadata(new ObjectMetaBuilder().withName(name).withCreationTimestamp(created).build());
+    OMJobStatus status = new OMJobStatus();
+    status.setPhase(phase);
+    job.setStatus(status);
+    return job;
   }
 
   private CronOMJobResource createTestCronOMJob(String name, String schedule) {

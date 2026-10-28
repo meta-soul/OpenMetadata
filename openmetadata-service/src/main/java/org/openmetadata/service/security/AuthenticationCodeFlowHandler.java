@@ -131,6 +131,8 @@ import org.pac4j.oidc.config.AzureAd2OidcConfiguration;
 import org.pac4j.oidc.config.OidcConfiguration;
 import org.pac4j.oidc.config.method.IPrivateKeyJwtClientAuthnMethodConfig;
 import org.pac4j.oidc.credentials.OidcCredentials;
+import org.pac4j.oidc.metadata.IOidcOpMetadataResolver;
+import org.pac4j.oidc.metadata.OidcOpMetadataResolver;
 import org.pac4j.oidc.metadata.StaticOidcOpMetadataResolver;
 
 @Slf4j
@@ -384,6 +386,9 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
               : "auto";
       if ("manual".equalsIgnoreCase(discoveryMode)) {
         OIDCProviderMetadata metadata = buildManualProviderMetadata(clientConfig);
+        // pac4j 6 StaticOidcOpMetadataResolver.load() stays null until init().
+        // ensuresMetadataResolverInitialized() is a no-op when the resolver is already set,
+        // so we init after the rest of OidcConfiguration is populated (preferred JWS, etc.).
         configuration.setOpMetadataResolver(
             new StaticOidcOpMetadataResolver(configuration, metadata));
       } else {
@@ -467,6 +472,7 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
       }
 
       oidcClient.setName(String.format("OMOidcClient%s", oidcClient.getName()));
+      initOpMetadataResolver(oidcClient.getConfiguration());
       return oidcClient;
     }
     throw new IllegalArgumentException(
@@ -511,6 +517,10 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
               ? clientConfig.getClientAuthenticationMethod().value()
               : "client_secret_post";
       metadata.setTokenEndpointAuthMethods(List.of(ClientAuthenticationMethod.parse(authMethod)));
+      String jwsAlgo = clientConfig.getPreferredJwsAlgorithm();
+      JWSAlgorithm idTokenAlg =
+          CommonHelper.isNotBlank(jwsAlgo) ? JWSAlgorithm.parse(jwsAlgo) : JWSAlgorithm.RS256;
+      metadata.setIDTokenJWSAlgs(List.of(idTokenAlg));
       return metadata;
     } catch (URISyntaxException | com.nimbusds.oauth2.sdk.ParseException e) {
       throw new IllegalArgumentException("Invalid manual OIDC configuration: " + e.getMessage(), e);
@@ -1106,7 +1116,27 @@ public class AuthenticationCodeFlowHandler implements AuthServeletHandler {
 
   static OIDCProviderMetadata resolveProviderMetadata(OidcConfiguration configuration) {
     configuration.ensuresMetadataResolverInitialized();
-    return configuration.getOpMetadataResolver().load();
+    initOpMetadataResolver(configuration);
+    IOidcOpMetadataResolver resolver = configuration.getOpMetadataResolver();
+    if (resolver == null) {
+      throw new TechnicalException(
+          "OIDC provider metadata resolver is not initialized. "
+              + "Set discoveryUri (auto) or discoveryMode=manual with authorization/token endpoints.");
+    }
+    OIDCProviderMetadata metadata = resolver.load();
+    if (metadata == null) {
+      throw new TechnicalException(
+          "OIDC provider metadata could not be loaded. "
+              + "Check discoveryUri or manual authorizationEndpoint/tokenEndpoint.");
+    }
+    return metadata;
+  }
+
+  private static void initOpMetadataResolver(OidcConfiguration configuration) {
+    IOidcOpMetadataResolver resolver = configuration.getOpMetadataResolver();
+    if (resolver instanceof OidcOpMetadataResolver oidcResolver) {
+      oidcResolver.init();
+    }
   }
 
   static OidcCredentials buildCredentials(AuthenticationSuccessResponse successResponse) {

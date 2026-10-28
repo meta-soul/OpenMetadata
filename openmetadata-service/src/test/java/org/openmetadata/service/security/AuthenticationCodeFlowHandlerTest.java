@@ -1084,6 +1084,39 @@ class AuthenticationCodeFlowHandlerTest {
   }
 
   @Test
+  void resolveProviderMetadata_throwsWhenResolverMissing() throws Exception {
+    when(oidcConfiguration.getOpMetadataResolver()).thenReturn(null);
+
+    Method method =
+        AuthenticationCodeFlowHandler.class.getDeclaredMethod(
+            "resolveProviderMetadata", OidcConfiguration.class);
+    method.setAccessible(true);
+
+    InvocationTargetException thrown =
+        assertThrows(InvocationTargetException.class, () -> method.invoke(null, oidcConfiguration));
+    assertTrue(thrown.getCause() instanceof TechnicalException);
+    assertTrue(thrown.getCause().getMessage().contains("resolver is not initialized"));
+  }
+
+  @Test
+  void resolveProviderMetadata_throwsWhenLoadReturnsNull() throws Exception {
+    IOidcOpMetadataResolver resolver = mock(IOidcOpMetadataResolver.class);
+    when(oidcConfiguration.getOpMetadataResolver()).thenReturn(resolver);
+    when(resolver.load()).thenReturn(null);
+
+    Method method =
+        AuthenticationCodeFlowHandler.class.getDeclaredMethod(
+            "resolveProviderMetadata", OidcConfiguration.class);
+    method.setAccessible(true);
+
+    InvocationTargetException thrown =
+        assertThrows(InvocationTargetException.class, () -> method.invoke(null, oidcConfiguration));
+    assertTrue(thrown.getCause() instanceof TechnicalException);
+    assertTrue(thrown.getCause().getMessage().contains("could not be loaded"));
+  }
+
+
+  @Test
   void normalizePrompt_treatsBlankAsUnset() {
     assertNull(AuthenticationCodeFlowHandler.normalizePrompt(null));
     assertNull(AuthenticationCodeFlowHandler.normalizePrompt(" "));

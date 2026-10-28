@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.openmetadata.operator.model.OMJobResource;
+import org.openmetadata.operator.model.OMJobSpec;
 import org.openmetadata.operator.util.LabelBuilder;
 
 /**
@@ -193,6 +194,36 @@ class LabelBuilderTest {
     assertTrue(l1.matches("^[a-zA-Z0-9].*[a-zA-Z0-9]$"));
     assertTrue(l2.matches("^[a-zA-Z0-9].*[a-zA-Z0-9]$"));
     assertNotEquals(l1, l2);
+  }
+
+  @Test
+  void testPipelineTemplateLabelsDoNotOverrideOperatorManagedBy() {
+    OMJobResource omJob = createTestOMJob();
+    OMJobSpec spec = new OMJobSpec();
+    OMJobSpec.OMJobPodSpec mainPodSpec = new OMJobSpec.OMJobPodSpec();
+    mainPodSpec.setLabels(
+        Map.of(
+            "app.kubernetes.io/managed-by", "openmetadata",
+            "app.kubernetes.io/pipeline-type", "metadata"));
+    spec.setMainPodSpec(mainPodSpec);
+    OMJobSpec.OMJobPodSpec exitSpec = new OMJobSpec.OMJobPodSpec();
+    exitSpec.setLabels(Map.of("app.kubernetes.io/managed-by", "openmetadata"));
+    spec.setExitHandlerSpec(exitSpec);
+    omJob.setSpec(spec);
+
+    Map<String, String> mainLabels = LabelBuilder.buildMainPodLabels(omJob);
+    assertEquals("omjob-operator", mainLabels.get("app.kubernetes.io/managed-by"));
+    assertEquals("metadata", mainLabels.get("app.kubernetes.io/pipeline-type"));
+    assertEquals("main", mainLabels.get("omjob.pipelines.openmetadata.org/pod-type"));
+
+    Map<String, String> exitLabels = LabelBuilder.buildExitHandlerLabels(omJob);
+    assertEquals("omjob-operator", exitLabels.get("app.kubernetes.io/managed-by"));
+
+    Map<String, String> selector = LabelBuilder.buildPodSelector(omJob);
+    assertEquals(
+        mainLabels.get("omjob.pipelines.openmetadata.org/name"),
+        selector.get("omjob.pipelines.openmetadata.org/name"));
+    assertFalse(selector.containsKey("app.kubernetes.io/managed-by"));
   }
 
   private OMJobResource createTestOMJob() {
