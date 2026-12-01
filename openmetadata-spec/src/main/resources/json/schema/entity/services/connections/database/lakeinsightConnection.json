@@ -125,10 +125,6 @@
       "description": "Supports Usage Extraction.",
       "type": "boolean",
       "default": false
-    },
-    "sampleDataStorageConfig": {
-      "title": "Storage Config for Sample Data",
-      "$ref": "../connectionBasicType.json#/definitions/sampleDataStorageConfig"
     }
   },
   "additionalProperties": false,
