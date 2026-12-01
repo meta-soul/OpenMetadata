@@ -63,6 +63,7 @@ const buildFakeJwt = (expSeconds: number) => {
 describe('GenericAuthenticator', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    Reflect.deleteProperty(globalThis, 'BASE_PATH');
   });
 
   it('should render children', () => {
@@ -82,8 +83,12 @@ describe('GenericAuthenticator', () => {
     const locationAssign = jest.fn();
     // @ts-ignore
     delete window.location;
+    Reflect.set(globalThis, 'BASE_PATH', '/openmetadata/');
     // @ts-ignore
-    window.location = { assign: locationAssign } as unknown as Location;
+    window.location = {
+      assign: locationAssign,
+      origin: 'https://lakeinsight-staging.dmetasoul.com',
+    } as unknown as Location;
     render(
       <MemoryRouter>
         <GenericAuthenticator ref={ref}>
@@ -98,7 +103,7 @@ describe('GenericAuthenticator', () => {
     expect(setIsAuthenticated).toHaveBeenCalledWith(false);
     expect(setIsSigningUp).toHaveBeenCalledWith(true);
     expect(locationAssign).toHaveBeenCalledWith(
-      expect.stringContaining('api/v1/auth/login?redirectUri=')
+      '/openmetadata/api/v1/auth/login?redirectUri=https%3A%2F%2Flakeinsight-staging.dmetasoul.com%2Fopenmetadata%2Fauth%2Fcallback'
     );
   });
 
